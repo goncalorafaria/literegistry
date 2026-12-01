@@ -188,3 +188,16 @@ An upstream HTTP 503 containing `Podman session capacity exhausted` advances to 
 An upstream HTTP 500/503 containing `image not known` or `layer not known` permits exactly one alternate-worker attempt. The result of that attempt is final. This policy does not retry terminal commands or creation requests with unknown outcomes. Client disconnection is checked before each admission round. A creation timeout reports `execution_outcome=unknown` and is not retried; it can require later session cleanup.
 
 Constructor settings: `admission_timeout`, `admission_backoff_initial`, and `admission_backoff_max`. The external request timeout should exceed the admission timeout. Logs include `handshake_retry` with `reason=capacity_rejected` or `reason=image_storage`, and `admission_wait` with the round, delay, and elapsed time.
+
+
+### Terminal input and count arguments
+
+Terminal input defaults to **32 × 1024 × 1024 characters** per request. Set
+`TERMINAL_MAX_INPUT_CHARS` to a positive integer before starting the process to
+override this limit. It is measured in characters, not encoded bytes, and is
+read when the request model is imported. Output and runtime limits are unchanged.
+
+`head` and `tail` accept spaced counts (`head -n 5`, `tail --bytes 5`), compact
+short options (`head -n5`, `tail -c5`), and long options with equals
+(`head --lines=5`, `tail --bytes=5`). Signed counts are passed to the underlying
+utility. File operands remain prohibited; commands read supplied stdin.

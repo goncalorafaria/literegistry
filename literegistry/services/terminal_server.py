@@ -52,8 +52,15 @@ class PipelineLimitError(RuntimeError):
     """Raised when a pipeline exceeds its configured resource limit."""
 
 
+def _max_input_chars() -> int:
+    limit = int(os.getenv("TERMINAL_MAX_INPUT_CHARS", 32 * 1024 * 1024))
+    if limit < 1:
+        raise ValueError("TERMINAL_MAX_INPUT_CHARS must be positive")
+    return limit
+
+
 class TerminalRequest(BaseModel):
-    contents: str = Field(..., max_length=2 * 1024 * 1024)
+    contents: str = Field(..., max_length=_max_input_chars())
     command: str = Field(..., min_length=1, max_length=16 * 1024)
     max_runtime: float = Field(default=5.0, ge=0.01, le=60)
     truncation: int | None = Field(default=None, ge=1)
@@ -497,19 +504,18 @@ def _validate_uniq(args: list[str]) -> None:
 def _validate_head_tail(command: str, args: list[str]) -> None:
     if not args:
         return
-    if len(args) == 1 and args[0].startswith("-") and args[0][1:].isdigit():
-        return
-    if (
-        len(args) == 2
-        and args[0] in {"-n", "--lines", "-c", "--bytes"}
-        and args[1].lstrip("+-").isdigit()
-    ):
-        return
-    if (
-        len(args) == 1
-        and args[0].startswith("-c")
-        and args[2:].lstrip("+-").isdigit()
-    ):
+    count = None
+    if len(args) == 2 and args[0] in {"-n", "--lines", "-c", "--bytes"}:
+        count = args[1]
+    elif len(args) == 1:
+        arg = args[0]
+        if arg.startswith(("-n", "-c")):
+            count = arg[2:]
+        elif arg.startswith(("--lines=", "--bytes=")):
+            count = arg.split("=", 1)[1]
+        elif arg.startswith("-") and arg[1:].isascii() and arg[1:].isdigit():
+            count = arg[1:]
+    if count is not None and re.fullmatch(r"[+-]?[0-9]+", count):
         return
     raise PipelineValidationError(
         f"{command} only supports -n/--lines or -c/--bytes with stdin"
@@ -730,7 +736,9 @@ def _protect_quoted_metacharacters(pipeline: str) -> str:
     escaped = False
     for character in pipeline:
         if escaped:
-            result.append(character)
+            # Backslashes before quoted metacharacters belong to the argument
+            # (e.g. grep's BRE alternation), not to pipeline syntax.
+            result.append(sentinels.get(character, character) if quote else character)
             escaped = False
             continue
         if quote == '"' and character == "\\":
