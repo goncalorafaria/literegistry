@@ -506,3 +506,41 @@ def test_subprocess_timeout_and_cancellation_reap_child(cancel):
                 await asyncio.wait_for(task, 3)
         assert children[0].returncode is not None
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("pattern", [r'"a\|b"', r"'a\|b'", r'"a\\|b"'])
+@pytest.mark.parametrize("suffix, expected", [("", "1:A\n3:B\n"), (" | head -n 1", "1:A\n")])
+def test_quoted_grep_alternation_preserves_argument_and_pipeline(pattern, suffix, expected):
+    command = "grep -n -i " + pattern + suffix
+    assert parse_pipeline(command)[0] == ["grep", "-n", "-i", r"a\|b"]
+    response = asyncio.run(_server().execute(TerminalRequest(
+        contents="A\nskip\nB\n", command=command,
+    )))
+    assert response.success is True
+    assert response.stdout == expected
+    assert response.exit_code == 0
+
+
+@pytest.mark.parametrize("command", ["head", "tail"])
+@pytest.mark.parametrize("option", ["-n5", "--lines=5", "-c5", "--bytes=5", "-n+5", "-c-5", "-n 5", "--bytes 5"])
+def test_head_tail_count_forms(command, option):
+    assert parse_pipeline(f"{command} {option}") == [[command, *option.split()]]
+
+
+@pytest.mark.parametrize("option", ["-n", "-c", "-n+-5", "--bytes=", "--lines=abc", "-c5 /etc/passwd"])
+def test_head_tail_invalid_counts(option):
+    with pytest.raises(PipelineValidationError):
+        parse_pipeline(f"head {option}")
+
+
+def test_terminal_input_limit_default_and_override(monkeypatch):
+    from literegistry.services.terminal_server import _max_input_chars
+    monkeypatch.delenv("TERMINAL_MAX_INPUT_CHARS", raising=False)
+    assert _max_input_chars() == 32 * 1024 * 1024
+    monkeypatch.setenv("TERMINAL_MAX_INPUT_CHARS", "123")
+    assert _max_input_chars() == 123
+    for value in ("0", "-1", "invalid"):
+        monkeypatch.setenv("TERMINAL_MAX_INPUT_CHARS", value)
+        with pytest.raises(ValueError):
+            _max_input_chars()
+    assert TerminalRequest(contents="x" * (2 * 1024 * 1024 + 1), command="head")
