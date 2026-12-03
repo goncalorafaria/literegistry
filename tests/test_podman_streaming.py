@@ -5,11 +5,15 @@ not needed; container namespace behavior remains a deployment smoke check.
 """
 
 import asyncio
+from contextlib import asynccontextmanager
+import socket
 import sys
 
 import httpx
 import pytest
+import uvicorn
 
+from literegistry.client import RegistryClient
 from literegistry.affinity import StrictAffinityBindingStore
 from literegistry.gateway import Gateway
 from literegistry.gateway.affinity import StrictAffinityGateway
@@ -124,7 +128,7 @@ def test_channels_merge_stdin_and_utf8(backend, merged):
 def test_duplicate_start_conflict_busy_and_normal_execute_lock(backend, tmp_path):
     async def scenario():
         gate = tmp_path / "finish"
-        command = f"while ! test -f {gate}; do sleep .02; done"
+        command = f"touch {tmp_path}/started-$$; while ! test -f {gate}; do sleep .02; done"
         try:
             one, two = await asyncio.gather(start(backend, command), start(backend, command))
             assert one["command_id"] == two["command_id"]
@@ -135,6 +139,11 @@ def test_duplicate_start_conflict_busy_and_normal_execute_lock(backend, tmp_path
             with pytest.raises(CommandStreamError) as error:
                 await start(backend, "echo conflict")
             assert error.value.detail["code"] == "request_id_conflict"
+            await asyncio.gather(*(start(backend, command, request_id=str(i)) for i in range(15)))
+            async def all_started():
+                while len(list(tmp_path.glob("started-*"))) < 16:
+                    await asyncio.sleep(.02)
+            await asyncio.wait_for(all_started(), 4)
             with pytest.raises(CommandStreamError) as error:
                 await start(backend, "echo busy", request_id="other")
             assert error.value.detail["code"] == "session_busy"
@@ -154,7 +163,7 @@ def test_overflow_expiry_capacity_and_session_isolation(backend):
         # Retain one completed command, making capacity deterministic.
         object.__setattr__(backend.config, "stream_buffer_bytes", 12)
         object.__setattr__(backend.config, "max_stream_commands", 1)
-        object.__setattr__(backend.config, "stream_retention_seconds", 0.1)
+        object.__setattr__(backend.config, "stream_retention_seconds", 2.0)
         try:
             job = await start(backend, "printf '0123456789abcdefghijklmnopqrstuvwxyz'")
             record = backend.streams.commands[job["command_id"]]
@@ -170,10 +179,14 @@ def test_overflow_expiry_capacity_and_session_isolation(backend):
                 await backend.streams.output(OTHER_CID, command_id=job["command_id"],
                                              cursor=0, wait_ms=0, max_chunks=64)
             assert error.value.status == 404
+            next_job = await start(backend, "echo next", request_id="next")
+            await backend.streams.commands[next_job["command_id"]].task
             with pytest.raises(CommandStreamError) as error:
-                await start(backend, "echo full", request_id="full")
-            assert error.value.status == 503
-            await asyncio.sleep(0.15)
+                await poll(backend, job["command_id"], oldest)
+            assert error.value.detail["code"] == "output_expired"
+            retry = await start(backend, "printf '0123456789abcdefghijklmnopqrstuvwxyz'")
+            assert retry["command_id"] == job["command_id"]
+            await asyncio.sleep(2.1)
             assert not backend.streams.commands and not backend.streams.requests
             with pytest.raises(CommandStreamError) as error:
                 await poll(backend, job["command_id"])
@@ -285,3 +298,151 @@ def test_worker_api_and_gateway_poll_are_pinned_and_uncached(backend, tmp_path):
                 finally:
                     await backend.streams.shutdown()
     asyncio.run(scenario())
+
+
+@asynccontextmanager
+async def serve_loopback(app):
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="error"))
+        task = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            while not server.started:
+                if task.done():
+                    await task
+                    pytest.fail("HTTP server stopped during startup")
+                await asyncio.sleep(0.01)
+            yield port
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(task, 5)
+
+
+@asynccontextmanager
+async def registered_gateway(backend, tmp_path):
+    registry = RegistryClient(FileSystemKVStore(tmp_path / "registry"))
+    bindings = StrictAffinityBindingStore(FileSystemKVStore(tmp_path / "bindings"))
+    gateway = Gateway(registry, routes=[], strict_affinity=StrictAffinityGateway(registry, bindings))
+    worker = create_app(PodmanAffinityService(backend), None)
+    async with serve_loopback(worker) as port, serve_loopback(gateway.app) as gateway_port:
+        worker_id = await registry.register_server("http://127.0.0.1", port, {"model_path": "podman"})
+        await bindings.bind("podman", CID, worker_id, f"http://127.0.0.1:{port}")
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway_port}") as client:
+            yield client
+
+
+@pytest.mark.parametrize("case", ["successful", "nonzero", "deadline", "length-limit", "duplicate-start"])
+def test_streaming_through_registered_http_worker(backend, tmp_path, case):
+    """Use production discovery and affinity transport over loopback TCP."""
+    async def scenario():
+        async with registered_gateway(backend, tmp_path) as client:
+            marker = tmp_path / "runs"
+            command, stdout, stderr, exit_code = {
+                "successful": ("cat; printf err >&2", "input", "err", 0),
+                "nonzero": ("printf failed >&2; exit 7", "", "failed", 7),
+                "deadline": ("sleep 20", "", "", 137),
+                "length-limit": ("printf ok #".ljust(32_768, "x"), "ok", "", 0),
+                "duplicate-start": (f"echo run >> {marker}", "", "", 0),
+            }[case]
+            payload = dict(service="podman", affinity_id=CID, request_id="request-1",
+                           command=command, workdir="/", stdin="input",
+                           timeout=0.1 if case == "deadline" else 5)
+            start_url = "/affinity/podman/start"
+            response = await client.post(start_url, json=payload)
+            assert response.status_code == 202, response.text
+            command_id = response.json()["command_id"]
+            if case == "duplicate-start":
+                duplicate = await client.post(start_url, json=payload)
+                assert duplicate.status_code == 202
+                assert duplicate.json()["command_id"] == command_id
+                conflict = await client.post(start_url, json={**payload, "command": "true"})
+                assert conflict.status_code == 409
+            if case == "length-limit":
+                invalid = await client.post(start_url, json={**payload, "command": command + "x"})
+                assert invalid.status_code == 422
+            params = dict(service="podman", affinity_id=CID, command_id=command_id,
+                          cursor=0, wait_ms=500, max_chunks=1)
+            output = {"stdout": "", "stderr": ""}
+            while True:
+                response = await client.get("/affinity/podman/output", params=params)
+                assert response.status_code == 200, response.text
+                batch = response.json()
+                for chunk in batch["chunks"]:
+                    output[chunk["stream"]] += chunk["data"]
+                params["cursor"] = batch["next_cursor"]
+                if batch["done"] and not batch["has_more"]:
+                    break
+            assert output == {"stdout": stdout, "stderr": stderr}
+            assert batch["exit_code"] == exit_code
+            assert batch["timed_out"] == (case == "deadline")
+            if case == "duplicate-start":
+                assert marker.read_text() == "run\n"
+
+    async def run():
+        try:
+            await asyncio.wait_for(scenario(), 15)
+        finally:
+            await backend.streams.shutdown()
+
+    asyncio.run(run())
+
+
+def test_concurrent_streams_through_gateway(backend, tmp_path):
+    gate = tmp_path / "release"
+
+    async def scenario():
+        async with registered_gateway(backend, tmp_path) as client:
+            async def launch(index):
+                return await client.post("/affinity/podman/start", json={
+                    "service": "podman", "affinity_id": CID, "request_id": str(index),
+                    "command": f"printf ready; while ! test -f {gate}; do sleep .05; done; printf ':{index}'",
+                    "workdir": "/", "timeout": 20,
+                })
+
+            async def read(command_id, cursor):
+                response = await client.get("/affinity/podman/output", params={
+                    "service": "podman", "affinity_id": CID, "command_id": command_id,
+                    "cursor": cursor, "wait_ms": 1000,
+                })
+                response.raise_for_status()
+                return response.json()
+
+            async def collect(command_id, cursor, until_ready=False):
+                data = ""
+                while True:
+                    batch = await read(command_id, cursor)
+                    data += "".join(chunk["data"] for chunk in batch["chunks"])
+                    cursor = batch["next_cursor"]
+                    if until_ready and data == "ready":
+                        assert batch["running"]
+                        return data, cursor
+                    if batch["done"] and not batch["has_more"]:
+                        assert batch["success"]
+                        return data, cursor
+
+            starts = await asyncio.gather(*(launch(i) for i in range(16)))
+            assert all(response.status_code == 202 for response in starts)
+            ids = [response.json()["command_id"] for response in starts]
+            assert len(set(ids)) == 16
+            partials = await asyncio.gather(*(collect(cid, 0, until_ready=True) for cid in ids))
+            assert all(data == "ready" for data, _ in partials)
+            excess = await launch(16)
+            assert excess.status_code == 409
+            assert "session_busy" in excess.text
+            gate.touch()
+            finals = await asyncio.gather(*(collect(cid, cursor) for cid, (_, cursor) in zip(ids, partials)))
+            assert [data for data, _ in finals] == [f":{i}" for i in range(16)]
+            replacement = await launch(16)
+            assert replacement.status_code == 202
+            final, _ = await collect(replacement.json()["command_id"], 0)
+            assert final == "ready:16"
+
+    async def run():
+        try:
+            await asyncio.wait_for(scenario(), 30)
+        finally:
+            gate.touch()
+            await backend.streams.shutdown()
+
+    asyncio.run(run())

@@ -146,7 +146,12 @@ expire 300 seconds after command completion, returning 410
 These errors do not mean the container was lost. State is local to the worker
 and does not survive a worker restart.
 
-One worker accepts up to 64 running or retained commands. Configure these
+A container accepts up to 16 simultaneous streaming commands by default
+(`--streams-per-container` or `PODMAN_STREAMS_PER_CONTAINER`). A native
+streaming command can contain up to 32,768 characters. Each worker accepts up
+to 64 running commands across its containers and independently retains up to
+4,096 request receipts (`--max-stream-receipts`). Completed output is held in
+bounded worker memory and can expire before the receipt. Configure these
 limits with `literegistry podman --max-stream-commands=64
 --stream-buffer-bytes=1048576 --stream-retention-seconds=300` or the
 `PODMAN_MAX_STREAM_COMMANDS`, `PODMAN_STREAM_BUFFER_BYTES`, and
@@ -154,7 +159,7 @@ limits with `literegistry podman --max-stream-commands=64
 reports the configured limits. When full, starts return 503
 `command_stream_capacity`. A start on a busy container returns 409 `session_busy`;
 other sessions remain independent. Normal commands and close wait for the
-running command's session lock. Existing command deadlines still apply.
+active streaming commands to finish. Existing command deadlines still apply.
 
 Reuse the same `request_id` to retry an uncertain start: while the command is
 retained, matching requests return the same handle; different inputs return

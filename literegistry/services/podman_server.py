@@ -185,6 +185,8 @@ def main(
     ),
     allow_non_loopback: bool = False,
     max_stream_commands: int = int(os.environ.get("PODMAN_MAX_STREAM_COMMANDS", "64")),
+    streams_per_container: int = int(os.environ.get("PODMAN_STREAMS_PER_CONTAINER", PodmanAffinityConfig.streams_per_container)),
+    max_stream_receipts: int = int(os.environ.get("PODMAN_MAX_STREAM_RECEIPTS", "4096")),
     stream_buffer_bytes: int = int(os.environ.get("PODMAN_STREAM_BUFFER_BYTES", "1048576")),
     stream_retention_seconds: float = float(os.environ.get("PODMAN_STREAM_RETENTION_SECONDS", "300")),
 ) -> None:
@@ -244,6 +246,8 @@ def main(
         instance_id=instance_id,
         registry_mirror=registry_mirror,
         max_stream_commands=max_stream_commands,
+        streams_per_container=streams_per_container,
+        max_stream_receipts=max_stream_receipts,
         stream_buffer_bytes=stream_buffer_bytes,
         stream_retention_seconds=stream_retention_seconds,
     )

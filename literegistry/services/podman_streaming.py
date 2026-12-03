@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import codecs
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -42,7 +42,6 @@ class _Command:
     error: str | None = None
     changed: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task | None = None
-    lock: asyncio.Lock | None = None
     expiry: asyncio.TimerHandle | None = None
 
     @property
@@ -51,7 +50,7 @@ class _Command:
 
 
 class PodmanCommandStreams:
-    """Commands share normal session locks; polling never takes those locks.
+    """Session locks protect admission and drain; command execution can overlap.
 
     Passing a cursor acknowledges every chunk before it. Output returned by a
     poll remains available until acknowledged, evicted by the byte cap, or
@@ -62,7 +61,15 @@ class PodmanCommandStreams:
         self.backend = backend
         self.commands: dict[str, _Command] = {}
         self.requests: dict[tuple[str, str], str] = {}
+        self.active: dict[str, set[str]] = {}
+        self.completed_buffers: OrderedDict[str, None] = OrderedDict()
         self._guard = asyncio.Lock()
+
+    async def drain(self, container_id: str) -> None:
+        """Caller holds the session lifecycle lock, preventing new admissions."""
+        tasks = [self.commands[key].task for key in self.active.get(container_id, ())]
+        if tasks:
+            await asyncio.wait(tasks)
 
     async def start(
         self, container_id: str, *, command: str, stdin: str, timeout: float,
@@ -79,27 +86,29 @@ class PodmanCommandStreams:
                 if existing.fingerprint != fingerprint:
                     raise CommandStreamError(409, "request_id_conflict")
                 return self._started(existing)
-            if len(self.commands) >= self.backend.config.max_stream_commands:
+            config = self.backend.config
+            if len(self.active.get(container_id, ())) >= config.streams_per_container:
+                raise CommandStreamError(409, "session_busy")
+            if sum(map(len, self.active.values())) >= config.max_stream_commands:
                 raise CommandStreamError(503, "command_stream_capacity")
+            # Bound lightweight idempotency receipts separately from output memory.
+            if len(self.commands) >= config.max_stream_receipts:
+                raise CommandStreamError(503, "command_receipt_capacity")
             lock = await self.backend._lock_for(container_id)
             if lock.locked():
                 raise CommandStreamError(409, "session_busy")
-            await lock.acquire()
-            try:
+            async with lock:
                 await self.backend._require_owned(container_id)
                 await self.backend._touch_owned_session(container_id)
                 job = _Command(secrets.token_hex(16), container_id, request_id,
                                fingerprint, merge_output)
-                job.lock = lock
                 self.commands[job.command_id] = job
                 self.requests[key] = job.command_id
+                self.active.setdefault(container_id, set()).add(job.command_id)
                 job.task = asyncio.create_task(self._execute(
-                    job, lock, command=command, stdin=stdin,
-                    timeout=timeout, workdir=workdir,
+                    job, command=command, stdin=stdin, timeout=timeout,
+                    workdir=workdir,
                 ))
-            except BaseException:
-                lock.release()
-                raise
         return self._started(job)
 
     def _started(self, job: _Command) -> dict[str, Any]:
@@ -129,7 +138,7 @@ class PodmanCommandStreams:
             self._append(job, stream, decoder.decode(chunk))
         self._append(job, stream, decoder.decode(b"", final=True))
 
-    async def _execute(self, job: _Command, lock: asyncio.Lock, **options: Any) -> None:
+    async def _execute(self, job: _Command, **options: Any) -> None:
         process = None
         tasks: list[asyncio.Task] = []
         try:
@@ -176,8 +185,17 @@ class PodmanCommandStreams:
                 except KeyError:
                     pass
                 finally:
-                    lock.release()
-                    job.lock = None
+                    active = self.active[job.container_id]
+                    active.remove(job.command_id)
+                    if not active:
+                        del self.active[job.container_id]
+                    if job.chunks:
+                        self.completed_buffers[job.command_id] = None
+                        if len(self.completed_buffers) > self.backend.config.max_stream_commands:
+                            oldest, _ = self.completed_buffers.popitem(last=False)
+                            retained = self.commands[oldest]
+                            retained.chunks.clear()
+                            retained.buffered_bytes = 0
                     job.done = True
                     job.changed.set()
                     job.expiry = asyncio.get_running_loop().call_later(
@@ -186,6 +204,7 @@ class PodmanCommandStreams:
                     )
 
     def _expire(self, command_id: str) -> None:
+        self.completed_buffers.pop(command_id, None)
         job = self.commands.pop(command_id, None)
         if job is not None:
             self.requests.pop((job.container_id, job.request_id), None)
@@ -218,6 +237,8 @@ class PodmanCommandStreams:
         # a consistent cursor, and an older consumer gets an explicit 410.
         while job.chunks and job.chunks[0][0] < cursor:
             job.buffered_bytes -= job.chunks.popleft()[3]
+        if job.done and not job.chunks:
+            self.completed_buffers.pop(command_id, None)
         if cursor == job.next_cursor and not job.done and wait_ms:
             job.changed.clear()
             try:
@@ -256,11 +277,6 @@ class PodmanCommandStreams:
             if not task.done():
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        # A task cancelled before its first turn never entered _execute's
-        # finally block. Release the lock transferred to it by start().
-        for job in self.commands.values():
-            if job.lock is not None:
-                job.lock.release()
-                job.lock = None
+        self.active.clear()
         for command_id in list(self.commands):
             self._expire(command_id)
