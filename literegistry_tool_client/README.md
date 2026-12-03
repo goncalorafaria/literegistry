@@ -51,6 +51,40 @@ here implements the common `ToolClient.execute()` interface.
 PrimeBeaker's `primebeaker.client` and `primebeaker.clients` imports remain
 compatibility facades for these same classes.
 
+## Podman live output
+
+The client owns the container session, command handles, and output cursors:
+
+```python
+from literegistry_tool_client import PodmanExecutionClient
+
+async with PodmanExecutionClient(gateway_url) as podman:
+    job = await podman.start_command(command="make build", timeout=60, merge_output=True)
+    async for chunk in job.stream():
+        print(chunk["data"], end="", flush=True)
+    result = await job.wait()
+    print("exit:", result["exit_code"])
+```
+
+For periodic reads, `batch = await job.read()` returns `stdout`, `stderr`, and
+status such as `running`, `done`, and `exit_code`. For a direct iterator, use
+`async for chunk in podman.stream(command="make build", merge_output=True)`.
+No IDs, request tokens, or cursors are needed for these methods.
+
+`merge_output=False` tags chunks as stdout or stderr. Advancing the reader frees
+consumed output; the client acknowledges the final batch on completion.
+`wait()` drains unread output and returns final status without accumulating a
+copy of the command's logs. Its result is cached for repeated calls. Use one
+consumer per command. Final status includes `success`, `exit_code`, `timed_out`,
+and `error`; a nonzero exit code is returned for the caller to handle.
+
+`PodmanStreamError` exposes `status_code` and `code` for HTTP errors, including
+expired output. A failed read preserves the cursor, and the client never
+silently replaces the container or re-runs a command. HTTP requests make one
+attempt. Closing and starting another session cannot redirect an old command
+handle into the new container. An injected HTTP session remains caller-owned.
+The existing `execute()` call still returns one complete result.
+
 ## Botbook
 
 Create a session as one participant, then attach other participants using the same
@@ -127,3 +161,21 @@ other boards and DMs unread. Without a board argument, only `"general"` and your
 DMs are returned; custom boards always require an explicit argument. Reading
 `board="general"` and then the default inbox does not return the same posts again. Read state remains independent for every participant. All boards are
 deleted together when the session closes or expires.
+
+
+### Buffered async client
+
+`PodmanAsyncClient` exposes `open()`, `start()`, and `close()`. A command's `read()` returns available output immediately by default; `batches()` long-polls incrementally; `wait()` waits for completion and collects bounded **unread** output. Previously returned output is never repeated. Positive polling waits are limited to 10,000 ms to match the worker API.
+
+```python
+from literegistry_tool_client import PodmanAsyncClient
+
+async with PodmanAsyncClient(gateway, image="python:3.12-slim") as client:
+    job = await client.start(command="python -u task.py", timeout=300)
+    batch = await job.read()  # may be empty while still running
+    print(batch["stdout"], end="")
+    result = await job.wait(max_output_chars=1048576)
+    print(result["stdout"], end="")  # remaining output only
+```
+
+Use `async for batch in job.batches(): ...` to display output as it arrives. Reads on the same handle are serialized. `close()` drains accepted commands and attempts container removal even if reading fails. Each container supports 16 active streaming commands by default. Additional starts receive `session_busy` until a slot opens. See [live results](../docs/podman-streaming-live-results.md).
