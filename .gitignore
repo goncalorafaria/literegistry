@@ -133,6 +133,7 @@ Desktop.ini
 
 # Log files
 *.log
+/examples/slurm_*.err
 
 # Local configuration files
 *.local
