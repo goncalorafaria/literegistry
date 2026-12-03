@@ -124,7 +124,7 @@ def test_channels_merge_stdin_and_utf8(backend, merged):
 def test_duplicate_start_conflict_busy_and_normal_execute_lock(backend, tmp_path):
     async def scenario():
         gate = tmp_path / "finish"
-        command = f"while ! test -f {gate}; do sleep .02; done"
+        command = f"touch {tmp_path}/started-$$; while ! test -f {gate}; do sleep .02; done"
         try:
             one, two = await asyncio.gather(start(backend, command), start(backend, command))
             assert one["command_id"] == two["command_id"]
@@ -135,6 +135,11 @@ def test_duplicate_start_conflict_busy_and_normal_execute_lock(backend, tmp_path
             with pytest.raises(CommandStreamError) as error:
                 await start(backend, "echo conflict")
             assert error.value.detail["code"] == "request_id_conflict"
+            await asyncio.gather(*(start(backend, command, request_id=str(i)) for i in range(15)))
+            async def all_started():
+                while len(list(tmp_path.glob("started-*"))) < 16:
+                    await asyncio.sleep(.02)
+            await asyncio.wait_for(all_started(), 4)
             with pytest.raises(CommandStreamError) as error:
                 await start(backend, "echo busy", request_id="other")
             assert error.value.detail["code"] == "session_busy"
@@ -154,7 +159,7 @@ def test_overflow_expiry_capacity_and_session_isolation(backend):
         # Retain one completed command, making capacity deterministic.
         object.__setattr__(backend.config, "stream_buffer_bytes", 12)
         object.__setattr__(backend.config, "max_stream_commands", 1)
-        object.__setattr__(backend.config, "stream_retention_seconds", 0.1)
+        object.__setattr__(backend.config, "stream_retention_seconds", 2.0)
         try:
             job = await start(backend, "printf '0123456789abcdefghijklmnopqrstuvwxyz'")
             record = backend.streams.commands[job["command_id"]]
@@ -170,10 +175,14 @@ def test_overflow_expiry_capacity_and_session_isolation(backend):
                 await backend.streams.output(OTHER_CID, command_id=job["command_id"],
                                              cursor=0, wait_ms=0, max_chunks=64)
             assert error.value.status == 404
+            next_job = await start(backend, "echo next", request_id="next")
+            await backend.streams.commands[next_job["command_id"]].task
             with pytest.raises(CommandStreamError) as error:
-                await start(backend, "echo full", request_id="full")
-            assert error.value.status == 503
-            await asyncio.sleep(0.15)
+                await poll(backend, job["command_id"], oldest)
+            assert error.value.detail["code"] == "output_expired"
+            retry = await start(backend, "printf '0123456789abcdefghijklmnopqrstuvwxyz'")
+            assert retry["command_id"] == job["command_id"]
+            await asyncio.sleep(2.1)
             assert not backend.streams.commands and not backend.streams.requests
             with pytest.raises(CommandStreamError) as error:
                 await poll(backend, job["command_id"])

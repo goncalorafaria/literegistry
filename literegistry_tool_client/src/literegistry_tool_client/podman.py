@@ -6,6 +6,8 @@ import asyncio
 from collections.abc import AsyncIterator
 import json
 import logging
+import random
+import time
 from typing import Any
 from uuid import uuid4
 
@@ -44,6 +46,13 @@ class PodmanCommand:
         self._lock = asyncio.Lock()
         self._final: dict[str, Any] | None = None
         self._acknowledged = False
+
+    def advance_after_output_gap(self, error):
+        detail = error.response.get("detail", {})
+        cursor = detail.get("oldest_cursor")
+        if error.code != "output_expired" or type(cursor) is not int or cursor <= self._cursor:
+            raise error
+        self._cursor = cursor
 
     async def _poll(self, wait_ms: int) -> dict[str, Any]:
         if self._client.affinity_id != self._affinity_id:
@@ -228,7 +237,7 @@ class PodmanExecutionClient(ToolClient):
     async def _stream_request(
         self, method: str, endpoint: str, payload: dict[str, Any],
     ) -> dict[str, Any]:
-        """One attempt; keep the handle's cursor unchanged on HTTP failure."""
+        """Retry eligible requests with the same affinity, receipt key and cursor."""
         url = f"{self.gateway_url}/affinity/podman/{endpoint}"
         body = self._prepare_payload(payload)
         request_timeout = aiohttp.ClientTimeout(total=self.timeout)
@@ -247,10 +256,31 @@ class PodmanExecutionClient(ToolClient):
                     raise RuntimeError("Podman streaming response was not a JSON object")
                 return result
 
-        if self._http_session is not None:
-            return await send(self._http_session)
-        async with aiohttp.ClientSession(trust_env=False) as session:
-            return await send(session)
+        # Native4 stores (container, request_id, fingerprint) receipts for 30 min.
+        # Reuse this exact body while the receipt is guaranteed to exist.
+        retryable = method == "GET" or (
+            self.service == "podman-native4" and endpoint == "start" and body.get("request_id")
+        )
+        deadline = time.monotonic() + 120
+        for attempt in range(3):
+            try:
+                if self._http_session is not None:
+                    return await send(self._http_session)
+                async with aiohttp.ClientSession(trust_env=False) as session:
+                    return await send(session)
+            except (PodmanStreamError, aiohttp.ClientConnectionError,
+                    aiohttp.ClientPayloadError, asyncio.TimeoutError) as exc:
+                if isinstance(exc, PodmanStreamError) and (exc.status_code, exc.code) not in {
+                    (502, "affinity_upstream_disconnected"),
+                    (503, "affinity_owner_unavailable"),
+                    (504, "affinity_upstream_timeout"),
+                }:
+                    raise
+                if not retryable or attempt == 2 or time.monotonic() >= deadline:
+                    raise
+                await asyncio.sleep(random.uniform(0.25, 0.5) * 2**attempt)
+                if time.monotonic() >= deadline:
+                    raise
 
     async def start_command(
         self, *, command: str, stdin: str = "", timeout: float = 10,

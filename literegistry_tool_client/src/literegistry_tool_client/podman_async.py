@@ -30,6 +30,7 @@ class BufferedPodmanCommand:
     """
 
     def __init__(self, command: PodmanCommand) -> None:
+        self.allow_output_gap = False
         self._command = command
         self._lock = asyncio.Lock()
         self._final: dict[str, Any] | None = None
@@ -42,7 +43,18 @@ class BufferedPodmanCommand:
     async def _read(self, wait_ms: int) -> dict[str, Any]:
         if self._final is not None:
             return dict(self._final, stdout='', stderr='', running=False, done=True, has_more=False)
-        batch = await self._command.read(wait_ms=wait_ms)
+        skipped = False
+        while True:
+            try:
+                batch = await self._command.read(wait_ms=wait_ms)
+                break
+            except PodmanStreamError as error:
+                if not self.allow_output_gap or error.status_code != 410 or error.code != "output_expired":
+                    raise
+                self._command.advance_after_output_gap(error)
+                skipped = True
+        if skipped:
+            batch["notice"] = "Earlier command output expired; showing retained output."
         if batch['done'] and not batch['has_more']:
             self._final = {key: batch.get(key) for key in _STATUS}
         return batch
@@ -140,6 +152,12 @@ class PodmanAsyncClient:
             self._commands.add(job)
             return job
 
+    async def drain_worker(self) -> None:
+        """Wait for any native command whose start response never arrived."""
+        result = await self._client.execute(command=":", timeout=10, workdir="/")
+        if result.get("success") is not True:
+            raise RuntimeError("Worker could not confirm that native commands finished")
+
     async def close(self) -> dict[str, Any] | None:
         """Drain accepted commands, then remove the owned container.
 
@@ -152,6 +170,10 @@ class PodmanAsyncClient:
             result = await self._client.close()
             self._commands.clear()
             for outcome in outcomes:
+                # Only the final drain can discard an expired completion record.
+                # An explicit wait (including verifier commands) still requires its result.
+                if isinstance(outcome, PodmanStreamError) and outcome.status_code == 410 and outcome.code == "command_expired":
+                    continue
                 if isinstance(outcome, BaseException):
                     raise outcome
             return result

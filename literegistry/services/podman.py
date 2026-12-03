@@ -186,6 +186,7 @@ class CloseRequest(SessionRequest):
 
 
 class StartCommandRequest(PodmanRequest):
+    command: str = Field(..., min_length=1, max_length=32 * 1024)
     timeout: float = Field(default=10.0, ge=0.1, le=300.0)
     request_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
     merge_output: bool = False
@@ -241,7 +242,12 @@ class PodmanAffinityConfig:
     stream_buffer_bytes: int = 1024 * 1024
     stream_retention_seconds: float = 300.0
 
+    streams_per_container: int = 16
+    max_stream_receipts: int = 4096
+
     def __post_init__(self) -> None:
+        if min(self.streams_per_container, self.max_stream_receipts) < 1:
+            raise ValueError("stream capacity must be positive")
         if self.max_stream_commands < 1 or self.stream_buffer_bytes < 4:
             raise ValueError("stream command capacity must be positive and buffer at least 4 bytes")
         if not math.isfinite(self.stream_retention_seconds) or self.stream_retention_seconds <= 0:
@@ -577,6 +583,7 @@ class PodmanSessionBackend:
         await self._require_owned(container_id)
         lock = await self._lock_for(container_id)
         async with lock:
+            await self.streams.drain(container_id)
             await self._require_owned(container_id)
             await self._touch_owned_session(container_id)
             try:
@@ -639,6 +646,7 @@ class PodmanSessionBackend:
         await self._require_owned(container_id)
         lock = await self._lock_for(container_id)
         async with lock:
+            await self.streams.drain(container_id)
             await self._require_owned(container_id)
             if idle_before is not None:
                 async with self._locks_guard:
@@ -1201,6 +1209,9 @@ def create_app(
             "image_prune_until": service.backend.config.image_prune_until,
             "streaming": {
                 "max_commands": service.backend.config.max_stream_commands,
+                "max_active_per_container": service.backend.config.streams_per_container,
+                "max_command_chars": 32 * 1024,
+                "max_receipts": service.backend.config.max_stream_receipts,
                 "buffer_bytes": service.backend.config.stream_buffer_bytes,
                 "retention_seconds": service.backend.config.stream_retention_seconds,
             },
