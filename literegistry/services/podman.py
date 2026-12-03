@@ -175,7 +175,7 @@ class SessionRequest(BaseModel):
 
 
 class PodmanRequest(SessionRequest):
-    command: str = Field(..., min_length=1, max_length=16 * 1024)
+    command: str = Field(..., min_length=1, max_length=32 * 1024)
     stdin: str = Field(default="", max_length=1024 * 1024)
     timeout: float = Field(default=10.0, ge=0.1, le=60.0)
     workdir: str = Field(default="/workspace", min_length=1, max_length=4096)
@@ -186,7 +186,6 @@ class CloseRequest(SessionRequest):
 
 
 class StartCommandRequest(PodmanRequest):
-    command: str = Field(..., min_length=1, max_length=32 * 1024)
     timeout: float = Field(default=10.0, ge=0.1, le=300.0)
     request_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
     merge_output: bool = False

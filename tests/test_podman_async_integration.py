@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shlex
 import time
+from dataclasses import replace
 
 from aiohttp import web
 import pytest
@@ -18,6 +19,8 @@ from tests.test_podman_streaming import backend, CID
 
 
 def test_buffered_writer_returns_intermediate_output_before_exit(backend, tmp_path):
+    backend.config = replace(backend.config, streams_per_container=1)
+
     async def scenario():
         async def handshake(request):
             return web.json_response({'affinity_id': CID, 'container_id': CID})

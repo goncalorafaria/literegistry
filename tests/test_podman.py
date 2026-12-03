@@ -120,6 +120,19 @@ def test_podman_routes_command_to_selected_container():
     ]
 
 
+def test_non_streaming_command_length_limit():
+    backend = FakeBackend()
+    client = TestClient(create_app(PodmanAffinityService(backend), None))
+    command = "é" * 32_768
+
+    accepted = client.post("/podman", json={"container_id": CONTAINER_ID, "command": command})
+    rejected = client.post("/podman", json={"container_id": CONTAINER_ID, "command": command + "x"})
+
+    assert accepted.status_code == 200
+    assert rejected.status_code == 422
+    assert [execution[1] for execution in backend.executions] == [command]
+
+
 def test_affinity_id_alias_is_accepted_and_conflicts_are_rejected():
     assert SessionRequest(affinity_id=CONTAINER_ID).selected_container_id() == CONTAINER_ID
 
