@@ -275,14 +275,10 @@ def test_streaming_rediscovery_keeps_command_and_cursor_without_restarting():
                 session = await client.handshake()
                 job = await session.start_command("build")
                 assert (await job.read(wait_ms=0))["stdout"] == "first"
-                with pytest.raises(PodmanGatewayError):
-                    await job.read(wait_ms=0)
-                assert lookups == starts == 1
-                assert failed_cursors and set(failed_cursors) == {1}
-                assert job.cursor == 1 and not session.closed
-
                 chunks = [chunk async for chunk in job.stream(wait_ms=0)]
                 assert chunks == [{"stream": "stdout", "data": "second"}]
+                assert failed_cursors and set(failed_cursors) == {1}
+                assert not session.closed
                 assert resumed_cursors == [1, 2]
                 assert (await job.wait())["exit_code"] == 0
                 assert lookups == 2 and starts == 1

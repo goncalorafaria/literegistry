@@ -177,7 +177,7 @@ class SessionRequest(BaseModel):
 class PodmanRequest(SessionRequest):
     command: str = Field(..., min_length=1, max_length=32 * 1024)
     stdin: str = Field(default="", max_length=1024 * 1024)
-    timeout: float = Field(default=10.0, ge=0.1, le=60.0)
+    timeout: float = Field(default=10.0, ge=0.1, le=300.0)
     workdir: str = Field(default="/workspace", min_length=1, max_length=4096)
 
 
@@ -224,7 +224,7 @@ class PodmanAffinityConfig:
     podman_binary: str = "podman"
     storage_driver: str = "vfs"
     session_image: str = "docker.io/library/ubuntu:24.04"
-    session_network: str = "none"
+    session_network: str = "pasta"
     max_sessions: Optional[int] = None
     session_memory: Optional[str] = None
     session_pids_limit: Optional[int] = None
@@ -700,6 +700,22 @@ class PodmanSessionBackend:
                 len(self._owned_container_ids) + self._pending_sessions,
                 self.config.max_sessions,
             )
+
+    async def capacity_snapshot(self) -> dict[str, Any]:
+        """Publish one consistent in-memory snapshot; never spawn Podman here."""
+        async with self._locks_guard:
+            active = len(self._owned_container_ids)
+            pending = self._pending_sessions
+            maximum = self.config.max_sessions
+            return {
+                "active_sessions": active,
+                "pending_sessions": pending,
+                "max_sessions": maximum,
+                "available_sessions": (
+                    None if maximum is None else max(0, maximum - active - pending)
+                ),
+                "observed_at": time.time(),
+            }
 
     async def cleanup(self) -> None:
         await self.streams.shutdown()

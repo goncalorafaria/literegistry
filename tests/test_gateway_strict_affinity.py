@@ -78,7 +78,8 @@ async def call_json(app, path, payload):
         if not received:
             received = True
             return {"type": "http.request", "body": body, "more_body": False}
-        return {"type": "http.disconnect"}
+        # The client stays connected while the gateway processes the request.
+        await asyncio.Future()
 
     async def send(message):
         sent.append(message)

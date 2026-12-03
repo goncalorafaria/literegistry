@@ -147,8 +147,8 @@ These errors do not mean the container was lost. State is local to the worker
 and does not survive a worker restart.
 
 A container accepts up to 16 simultaneous streaming commands by default
-(`--streams-per-container` or `PODMAN_STREAMS_PER_CONTAINER`). A native
-streaming command can contain up to 32,768 characters. Each worker accepts up
+(`--streams-per-container` or `PODMAN_STREAMS_PER_CONTAINER`). Synchronous and
+streaming commands both accept up to 32,768 characters. Each worker accepts up
 to 64 running commands across its containers and independently retains up to
 4,096 request receipts (`--max-stream-receipts`). Completed output is held in
 bounded worker memory and can expire before the receipt. Configure these
@@ -157,7 +157,7 @@ limits with `literegistry podman --max-stream-commands=64
 `PODMAN_MAX_STREAM_COMMANDS`, `PODMAN_STREAM_BUFFER_BYTES`, and
 `PODMAN_STREAM_RETENTION_SECONDS` environment variables. The worker's `/health`
 reports the configured limits. When full, starts return 503
-`command_stream_capacity`. A start on a busy container returns 409 `session_busy`;
+`command_stream_capacity`. A start at the per-container limit returns 409 `session_busy`;
 other sessions remain independent. Normal commands and close wait for the
 active streaming commands to finish. Existing command deadlines still apply.
 
@@ -276,3 +276,41 @@ python tools/compare_podman_execution_benchmarks.py  podman-throughput-r1.json p
 
 The comparator accepts both current `literegistry-podman-*` results and legacy
 `jtc-podman-*` benchmark JSON.
+
+
+### Capacity in registry heartbeats
+
+Podman publishes `data.podman_capacity` on startup and each normal heartbeat
+(default 10 seconds):
+
+```json
+{
+  "podman_capacity": {
+    "active_sessions": 6,
+    "pending_sessions": 1,
+    "max_sessions": 8,
+    "available_sessions": 1,
+    "observed_at": 1792454400.0,
+    "valid_for_seconds": 30.0
+  }
+}
+```
+
+Counts come from admission bookkeeping under the backend lock, without a Podman
+subprocess. Pending sessions include reserved creation slots and image pulls.
+A transition to active can briefly count in both counters. Unlimited capacity
+uses `null` for maximum and available sessions. Heartbeat re-registration
+preserves the snapshot if the registry record disappears.
+
+The gateway checks these snapshots in its existing roster cache, skips workers
+reported full, and samples eligible workers. This adds no Redis lookup per
+candidate. Existing cache expiry and exhausted-candidate refresh behavior apply.
+Missing, expired, malformed, or unlimited snapshots leave a worker eligible;
+worker-side admission remains authoritative. Existing sessions stay pinned.
+
+Both workers and gateway need upgrading. With a 10-second heartbeat and a
+5-second gateway cache, a newly freed slot can remain excluded for roughly
+15 seconds under normal operation. Fresh capacity is advisory, not a reservation.
+When every cached worker is full, the existing fallback may refresh the registry
+before returning an unavailable response. Under overload this can still cause
+additional registry traffic; it is not caused by each capacity check.

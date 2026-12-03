@@ -178,4 +178,4 @@ async with PodmanAsyncClient(gateway, image="python:3.12-slim") as client:
     print(result["stdout"], end="")  # remaining output only
 ```
 
-Use `async for batch in job.batches(): ...` to display output as it arrives. Reads on the same handle are serialized. `close()` drains accepted commands and attempts container removal even if reading fails. Multiple active commands on the same container receive `session_busy`; different containers can run concurrently. See [live results](../docs/podman-streaming-live-results.md).
+Use `async for batch in job.batches(): ...` to display output as it arrives. Reads on the same handle are serialized. `close()` drains accepted commands and attempts container removal even if reading fails. Each container supports 16 active streaming commands by default. Additional starts receive `session_busy` until a slot opens. See [live results](../docs/podman-streaming-live-results.md).
