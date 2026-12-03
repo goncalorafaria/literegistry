@@ -5,6 +5,9 @@ import json
 import logging
 import tempfile
 
+from aiohttp import ClientConnectorError
+from aiohttp.client_reqrep import ConnectionKey
+
 from literegistry.affinity import StrictAffinityBindingStore
 from literegistry.services.affinity_mock_server import AffinityKVService
 from literegistry.gateway.affinity import (
@@ -53,7 +56,8 @@ class InProcessPinnedTransport:
     async def post(self, service, server_uri, endpoint, payload, retry):
         self.calls.append((server_uri, endpoint, dict(payload)))
         if server_uri in self.unavailable:
-            raise OSError(f"unreachable replica: {server_uri}")
+            key = ConnectionKey(server_uri, 80, False, False, None, None, None)
+            raise ClientConnectorError(key, ConnectionRefusedError(111, "connection refused"))
         replica = self.replicas[server_uri]
         if endpoint == "handshake":
             return await replica.handshake(payload.get("client_id"))
