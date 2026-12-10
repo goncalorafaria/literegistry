@@ -468,6 +468,10 @@ class PodmanClient:
         """Probe the Docker Registry V2 endpoint exposed by the gateway."""
         return await self._request("GET", "v2/")
 
+    @staticmethod
+    def _session_type() -> type["PodmanSession"]:
+        return PodmanSession
+
     async def handshake(
         self,
         *,
@@ -504,7 +508,7 @@ class PodmanClient:
                 response=response,
             )
         affinity_id, container_id, instance_id, selected_image = values
-        return PodmanSession(
+        return self._session_type()(
             client=self,
             affinity_id=affinity_id,
             container_id=container_id,

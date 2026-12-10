@@ -12,7 +12,11 @@ from .client import (
     PodmanSession,
 )
 
+from .streaming import StreamingPodmanClient, StreamingPodmanSession
+
 __all__ = [
+    "StreamingPodmanClient",
+    "StreamingPodmanSession",
     "GatewayDiscovery",
     "CommandResult",
     "PodmanCommandError",
