@@ -362,3 +362,19 @@ retry. This does not implement durable command-result tracking or handshake
 idempotency. Caller timeouts must allow the recovery window.
 
 `recovery_stats` reports retries, recovered requests, and exhausted waits.
+
+### Tracked commands
+
+`StreamingPodmanClient` supports the regular Podman client API. Each container
+session also tracks command IDs, serializes reads of a shared cursor, and drains
+accepted work before closing. Use `run_command` for blocking native execution.
+
+```python
+from literegistry_podman_client import StreamingPodmanClient
+
+async with StreamingPodmanClient(gateway) as client:
+    async with client.session(image=image) as session:
+        command_id = await session.start_tracked("ls")
+        batch = await session.read_command(command_id, wait_ms=1000)
+        result = await session.run_command("pwd")
+```
