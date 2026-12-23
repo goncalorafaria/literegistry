@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 from abc import ABC, abstractmethod
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
+
+if TYPE_CHECKING:
+    from .gateway import GatewayDiscovery
 
 
 RETRYABLE_HTTP_STATUSES = frozenset({429, 502, 503})
@@ -23,10 +26,13 @@ class ToolClient(ABC):
     session is created for each request.
     """
 
+    gateway_path: str
+
     def __init__(
         self,
         server_url: str,
         *,
+        gateway: GatewayDiscovery | None = None,
         timeout: float,
         max_retries: int,
         http_session: aiohttp.ClientSession | None = None,
@@ -37,10 +43,17 @@ class ToolClient(ABC):
             raise ValueError("timeout must be positive")
         if max_retries < 1:
             raise ValueError("max_retries must be at least 1")
-        self.server_url = server_url.rstrip("/")
+        self.gateway = gateway
+        self._server_url = server_url.rstrip("/")
         self.timeout = timeout
         self.max_retries = max_retries
         self._http_session = http_session
+
+    @property
+    def server_url(self) -> str:
+        if self.gateway is not None:
+            return self.gateway.current.uri.rstrip("/") + self.gateway_path
+        return self._server_url
 
     @property
     @abstractmethod
@@ -74,67 +87,58 @@ class ToolClient(ABC):
             asyncio.TimeoutError,
         )
 
-        async def post_once(
-            session: aiohttp.ClientSession, *, set_timeout: bool
-        ) -> tuple[int, str]:
-            kwargs: dict[str, Any] = {"json": body}
-            if set_timeout:
-                kwargs["timeout"] = request_timeout
-            async with session.post(target_url, **kwargs) as response:
-                return response.status, await response.text()
-
         for attempt in range(self.max_retries):
+            if self.gateway is not None:
+                selected = self.gateway.current
+                target_url = selected.uri.rstrip("/") + self.gateway_path
+            last = attempt + 1 == self.max_retries
             try:
                 if self._http_session is None:
                     async with aiohttp.ClientSession(
                         timeout=request_timeout, trust_env=False
                     ) as session:
-                        response_status, response_text = await post_once(
-                            session, set_timeout=False
-                        )
+                        async with session.post(target_url, json=body) as response:
+                            text = await response.text()
                 else:
-                    response_status, response_text = await post_once(
-                        self._http_session, set_timeout=True
-                    )
-
-                if (
-                    response_status in RETRYABLE_HTTP_STATUSES
-                    and attempt < self.max_retries - 1
-                ):
-                    await asyncio.sleep(delay)
-                    delay = min(delay * 2.0, HTTP_RETRY_MAX_DELAY_SECONDS)
-                    continue
-
-                if response_status >= 400:
-                    error = RuntimeError(
-                        f"{self.request_name} failed with HTTP "
-                        f"{response_status} at {target_url}: "
-                        f"{response_text[:1000]}"
-                    )
-                    if attempt == self.max_retries - 1:
-                        raise error
-                    await asyncio.sleep(delay)
-                    delay = min(delay * 2.0, HTTP_RETRY_MAX_DELAY_SECONDS)
-                    continue
-
-                try:
-                    result = json.loads(response_text)
-                except json.JSONDecodeError as exc:
-                    raise RuntimeError(
-                        f"{self.request_name} response was not valid JSON"
-                    ) from exc
-                if not isinstance(result, dict):
-                    raise RuntimeError(
-                        f"{self.request_name} response was not a JSON object"
-                    )
-                return result
+                    async with self._http_session.post(
+                        target_url, json=body, timeout=request_timeout
+                    ) as response:
+                        text = await response.text()
             except transient_network_errors as exc:
-                if attempt == self.max_retries - 1:
+                if last:
                     raise RuntimeError(
                         f"{self.request_name} failed after "
                         f"{self.max_retries} attempts at {target_url}: {exc}"
                     ) from exc
-                await asyncio.sleep(delay)
-                delay = min(delay * 2.0, HTTP_RETRY_MAX_DELAY_SECONDS)
+                if self.gateway is not None:
+                    await self.gateway.refresh(selected)
+                    continue
+            else:
+                if response.status < 400:
+                    try:
+                        result = json.loads(text)
+                    except json.JSONDecodeError as exc:
+                        raise RuntimeError(
+                            f"{self.request_name} response was not valid JSON"
+                        ) from exc
+                    if not isinstance(result, dict):
+                        raise RuntimeError(
+                            f"{self.request_name} response was not a JSON object"
+                        )
+                    return result
+                if (
+                    not last
+                    and self.gateway is not None
+                    and response.status in (502, 503, 504)
+                ):
+                    await self.gateway.refresh(selected)
+                    continue
+                if last or (self.gateway is not None and response.status != 429):
+                    raise RuntimeError(
+                        f"{self.request_name} failed with HTTP "
+                        f"{response.status} at {target_url}: {text[:1000]}"
+                    )
+            await asyncio.sleep(delay)
+            delay = min(delay * 2.0, HTTP_RETRY_MAX_DELAY_SECONDS)
 
         raise RuntimeError("unreachable")
