@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+import aiohttp
 
 from ._transport import ToolClient
+
+if TYPE_CHECKING:
+    from .gateway import GatewayDiscovery
 
 
 DEFAULT_TERMINAL_SERVER_URL = "http://127.0.0.1:1212/terminal"
@@ -13,15 +18,22 @@ DEFAULT_TERMINAL_SERVER_URL = "http://127.0.0.1:1212/terminal"
 class TerminalExecutionClient(ToolClient):
     """Execute a terminal pipeline through a LiteRegistry tool endpoint."""
 
+    gateway_path = "/terminal"
+
     def __init__(
         self,
         server_url: str = DEFAULT_TERMINAL_SERVER_URL,
         *,
+        gateway: GatewayDiscovery | None = None,
+        http_session: aiohttp.ClientSession | None = None,
         timeout: float = 20,
         max_retries: int = 3,
         truncation: int | None = None,
     ) -> None:
-        super().__init__(server_url, timeout=timeout, max_retries=max_retries)
+        super().__init__(
+            server_url, gateway=gateway, http_session=http_session,
+            timeout=timeout, max_retries=max_retries,
+        )
         self.truncation = truncation
 
     @property

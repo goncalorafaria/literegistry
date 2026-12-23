@@ -7,7 +7,7 @@ import json
 import os
 import urllib.parse
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 
@@ -18,6 +18,9 @@ from ._transport import (
     ToolClient,
 )
 
+if TYPE_CHECKING:
+    from .gateway import GatewayDiscovery
+
 
 DEFAULT_FETCH_SERVER_URL = "https://r.jina.ai"
 
@@ -25,10 +28,14 @@ DEFAULT_FETCH_SERVER_URL = "https://r.jina.ai"
 class FetchClient(ToolClient):
     """Fetch a URL through Jina Reader or a LiteRegistry URL-fetch service."""
 
+    gateway_path = "/search"
+
     def __init__(
         self,
         server_url: str = DEFAULT_FETCH_SERVER_URL,
         *,
+        gateway: GatewayDiscovery | None = None,
+        http_session: aiohttp.ClientSession | None = None,
         api_key: str | None = None,
         timeout: float = 65,
         max_retries: int = 3,
@@ -36,8 +43,11 @@ class FetchClient(ToolClient):
         local_search_server_url: str | None = None,
         local_search_model_path: str | None = None,
     ) -> None:
-        super().__init__(server_url, timeout=timeout, max_retries=max_retries)
-        if local_search_model_path and not local_search_server_url:
+        super().__init__(
+            server_url, gateway=gateway, http_session=http_session,
+            timeout=timeout, max_retries=max_retries,
+        )
+        if local_search_model_path and not local_search_server_url and gateway is None:
             raise ValueError("local_search_model_path requires local_search_server_url")
         self.api_key = api_key
         self.max_content_length = max_content_length
@@ -46,7 +56,7 @@ class FetchClient(ToolClient):
 
     @property
     def request_name(self) -> str:
-        if self.local_search_server_url:
+        if self.gateway is not None or self.local_search_server_url:
             service = self.local_search_model_path or "gateway default"
             return f"Gateway URL fetch request ({service})"
         return "Jina Reader request"
@@ -60,7 +70,7 @@ class FetchClient(ToolClient):
         url = str(url or "").strip()
         if not url:
             raise ValueError("url is required")
-        if self.local_search_server_url:
+        if self.gateway is not None or self.local_search_server_url:
             body = {"mode": "url", "url": url}
             if self.local_search_model_path:
                 body["model_path"] = self.local_search_model_path

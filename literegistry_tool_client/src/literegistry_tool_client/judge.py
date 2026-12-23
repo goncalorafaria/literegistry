@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 
 from ._transport import ToolClient
+
+if TYPE_CHECKING:
+    from .gateway import GatewayDiscovery
 
 
 DEFAULT_JUDGE_SERVER_URL = "http://127.0.0.1:1212/judge"
@@ -21,10 +24,13 @@ class JudgeClient(ToolClient):
     normally ``"judge"``.
     """
 
+    gateway_path = "/judge"
+
     def __init__(
         self,
         server_url: str = DEFAULT_JUDGE_SERVER_URL,
         *,
+        gateway: GatewayDiscovery | None = None,
         service_model_path: str = "judge",
         timeout: float = 240,
         max_retries: int = 3,
@@ -32,6 +38,7 @@ class JudgeClient(ToolClient):
     ) -> None:
         super().__init__(
             server_url,
+            gateway=gateway,
             timeout=timeout,
             max_retries=max_retries,
             http_session=http_session,

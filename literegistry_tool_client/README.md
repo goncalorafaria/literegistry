@@ -179,3 +179,27 @@ async with PodmanAsyncClient(gateway, image="python:3.12-slim") as client:
 ```
 
 Use `async for batch in job.batches(): ...` to display output as it arrives. Reads on the same handle are serialized. `close()` drains accepted commands and attempts container removal even if reading fails. Each container supports 16 active streaming commands by default. Additional starts receive `session_busy` until a slot opens. See [live results](../docs/podman-streaming-live-results.md).
+
+## Shared gateway discovery
+
+Install `literegistry-tool-client[discovery]` to use a head registry. Open one
+gateway at service startup and share it across stateless clients.
+
+```python
+from literegistry_tool_client import SearchClient, FetchClient, TerminalExecutionClient, JudgeClient
+from literegistry_tool_client.gateway import GatewayDiscovery
+
+gateway = GatewayDiscovery("head+sqlite:///path/to/head.sqlite3")
+await gateway.open()
+search = SearchClient(gateway=gateway)
+fetch = FetchClient(gateway=gateway)
+terminal = TerminalExecutionClient(gateway=gateway)
+judge = JudgeClient(gateway=gateway)
+```
+
+The registry must publish a `gateway` with a healthy `/health` endpoint.
+Search and fetch use `/search`, terminal uses `/terminal`, and grading requires
+a gateway serving `/judge`. Successful calls use the cached address. Connection
+failures, timeouts and HTTP 502, 503 or 504 refresh the shared address before
+retrying within the client's attempt budget. Use `max_retries=2` for one retry.
+Fixed URLs continue to work without the discovery extra.
