@@ -15,6 +15,9 @@ its tool servers during reinforcement learning.
 pip install literegistry
 ```
 
+The optional [verifiers worker](literegistry_verifiers/README.md) serves an installed
+harness over HTTP using the head registry for gateway discovery.
+
 ## Quick start
 
 Start Redis on the registry host. This example uses a locally installed

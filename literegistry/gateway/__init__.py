@@ -614,6 +614,15 @@ def service_from_field(
     return prepare
 
 
+def prepare_rollout(payload: Payload) -> PreparedRequest:
+    """Select the harness worker independently of the inference model."""
+    forwarded = dict(payload)
+    harness = forwarded.pop("harness", None)
+    if not isinstance(harness, str) or not harness.strip():
+        raise GatewayRequestError("harness must be a non-empty string")
+    return f"verifiers/{harness}", forwarded
+
+
 def prepare_search(payload: Payload) -> PreparedRequest:
     """Validate a search request and consume its gateway-only pool selector."""
     forwarded = dict(payload)
@@ -664,6 +673,7 @@ def default_proxy_routes() -> list[ProxyRoute]:
             retry="terminal",
             name="terminal",
         ),
+        ProxyRoute("/rollout", "rollout", prepare_rollout, name="rollout"),
         ProxyRoute(
             "/search",
             "search",
@@ -1169,6 +1179,7 @@ __all__ = [
     "default_proxy_routes",
     "fixed_service",
     "main",
+    "prepare_rollout",
     "prepare_search",
     "service_from_field",
 ]

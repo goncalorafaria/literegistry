@@ -391,3 +391,8 @@ literegistry console --logs /path/to/logs --registry redis://LOGIN:6379
 ```
 
 Next: [docs index](README.md) · [Registry](registry.md) · [Gateway](gateway.md)
+
+## Serve a verifiers harness
+
+The optional worker exposes both `literegistry verifiers` and
+`literegistry-verifiers`. See the [companion setup and rollout API](../literegistry_verifiers/README.md).
