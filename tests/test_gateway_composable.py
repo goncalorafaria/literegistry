@@ -209,6 +209,7 @@ def test_gateway_exposes_management_and_declarative_proxy_routes():
         "/python",
         "/terminal",
         "/search",
+        "/rollout",
         "/affinity/handshake",
         "/affinity/kv/put",
         "/affinity/kv/get",
@@ -392,3 +393,13 @@ def test_gateway_config_reads_registration_from_environment():
     assert config.registration_instance_id == "gateway-a"
     assert config.registration_enabled is True
     assert config.registration_heartbeat_interval == 7.5
+
+
+def test_rollout_routes_by_harness_and_preserves_target_model():
+    from literegistry.gateway import prepare_rollout
+
+    service, forwarded = prepare_rollout(
+        {"harness": "math", "model": "target", "prompt": "2+2?"}
+    )
+    assert service == "verifiers/math"
+    assert forwarded == {"model": "target", "prompt": "2+2?"}

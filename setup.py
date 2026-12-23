@@ -23,12 +23,14 @@ setuptools.setup(
     packages=setuptools.find_packages(),
     install_requires=installation_requirements,
     extras_require={
+        "verifiers": ["literegistry-verifiers>=0.1.0,<0.2"],
         "tool_client": ["literegistry-tool-client>=0.1.0,<0.2"],
         "podman_client": ["literegistry-podman-client>=0.1.4"],
         "podman_beaker": ["literegistry-podman-beaker>=0.2.13"],
         "base_deployment": ["literegistry-base-deployment>=0.1.2"],
         "bm25": bm25_requirements,
         "all": [
+            "literegistry-verifiers>=0.1.0,<0.2; python_version >= '3.11' and python_version < '3.14'",
             "literegistry-tool-client>=0.1.0,<0.2",
             "literegistry-podman-client>=0.1.4",
             "literegistry-podman-beaker>=0.2.13",

@@ -177,8 +177,17 @@ def check_detail(
             print(f"\t{colored('metadata', 'green')}:{item['metadata']}")
 
 
+try:
+    from literegistry_verifiers.server import serve as serve_verifiers
+except ModuleNotFoundError as exc:
+    if exc.name not in {"literegistry_verifiers", "literegistry_verifiers.server"}:
+        raise
+
+    def serve_verifiers(*args, **kwargs):
+        raise SystemExit("Install the literegistry-verifiers companion to use this command.")
+
+
 def main():
-    
     fire.Fire({
         "summary": check_summary,
         "redis": redis.main,
@@ -196,6 +205,7 @@ def main():
         "terminal": terminal_server.main,
         "search": search_server.main,
         "bm25": bm25_server.main,
+        "verifiers": serve_verifiers,
         "console": console_launcher.main,
     })
 
